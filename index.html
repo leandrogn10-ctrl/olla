@@ -1081,6 +1081,10 @@ const OLLA = (function () {
     return { dow: d, at: hm(t.at) };
   }
   function tripDayFor(settings, date) { const t = weeklyTrip(settings); return t ? addDays(date, -((dow(date) - t.dow + 7) % 7)) : null; }   // the weekly trip that shops for `date`: the latest trip day on or before it
+  /* `state.season`: the dates of a busy season, declared on the Mac (LeandroOS's «temporada» card) and carried in by
+     olla-ticks.json. REALITY, not settings: unioned by mergeReality like a log entry, never written here. On such a date the
+     planner seats only assembly («armar») — comprado es éxito — and the dinners it cannot cover fall to the freezer, then home. */
+  function inSeason(state, date) { return !!(state && Array.isArray(state.season) && state.season.indexOf(date) >= 0); }
   function cookDay(settings, date) { const cd = settings && settings.cookDays; return !Array.isArray(cd) || cd.indexOf(dow(date)) >= 0; }
   function freezerTarget(settings) { const f = settings && settings.freezer; return Math.max(0, int(f && f.target, 0)); }
 
@@ -1331,7 +1335,8 @@ const OLLA = (function () {
     const needOf = r => (typeof opts.needFor === 'function' ? opts.needFor(r) : (opts.need || 2));
     const rank = r => ({ again: 0, meh: 2 })[likeOf(state, r.id)] ?? 1;
     const setOrder = (a, b) => rank(a) - rank(b) || (b.staple ? 1 : 0) - (a.staple ? 1 : 0) || capacity(b) - capacity(a) || cmpStr(a.id, b.id);
-    const pool = (state.recipes || []).filter(r => batchable(r) && gearOk(S, r) && likeOf(state, r.id) !== 'never');
+    const seasonal = inSeason(state, date);   // a busy-season date (LeandroOS's «temporada», reached through olla-ticks.json): nothing to cook, only to «armar»
+    const pool = (state.recipes || []).filter(r => batchable(r) && gearOk(S, r) && likeOf(state, r.id) !== 'never' && (!seasonal || r.assembly));
     const atRung = pool.filter(r => (r.rung || 1) === rung).sort(setOrder);
     const below = pool.filter(r => (r.rung || 1) < rung).sort((a, b) => (b.rung || 1) - (a.rung || 1) || setOrder(a, b));
     let set = atRung.slice(0, 3); if (set.length < 3) set = set.concat(below.slice(0, 3 - set.length));
@@ -2130,11 +2135,16 @@ const OLLA = (function () {
     into.groceries = into.groceries || {}; into.groceries.checked = (into.groceries.checked && typeof into.groceries.checked === 'object') ? into.groceries.checked : {};
     const fc = (from.groceries && from.groceries.checked) || {};
     Object.keys(fc).forEach(k => { const b = fc[k], a = into.groceries.checked[k]; if (b && typeof b === 'object' && later(b, a)) { into.groceries.checked[k] = clone(b); n++; } });
+    if (Array.isArray(from.season)) {   // a season only grows: the Mac's season is a LIST of dates, unioned the same way there
+      const A = Array.isArray(into.season) ? into.season : [];
+      from.season.forEach(d => { if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && A.indexOf(d) < 0) { A.push(d); n++; } });
+      A.sort(); into.season = A;
+    }
     return n;
   }
 
   return { SLOTS, MEALS, KINDS, SECTIONS, ymd, parse, addDays, dow, diffDays, weekStart, isoWeek, hm, fmtHM,
-           windowsFor, hallDay, outDay, trainDay, slotsFor, eatAt, tripMinutes, weeklyTrip, tripDayFor, cookDay, freezerTarget,
+           windowsFor, hallDay, outDay, trainDay, slotsFor, eatAt, tripMinutes, weeklyTrip, tripDayFor, cookDay, inSeason, freezerTarget,
            recipeById, ingredient, eligible, maxServings, gearOk, verbFor, batchable,
            liveEntries, effLog, effCook, reality, potNow, freezer, expired, cookState, questions, cookSlot,
            buildWeek, trimSwipes, swipesUsed, validateWeek, editable, canLog, setKind, nextKind, setCookRecipe, backToRule,
@@ -3780,6 +3790,15 @@ function scheduleSyncPush() { if (!isSyncEnabled()) return; clearTimeout(syncPus
 /* La Olla's sync: plan/settings/recipes are last-write-wins on lastModified (whole), but REALITY (log, cooks, extra, likes,
    checks) is MERGED by key, both ways, so two devices that logged different slots never erase each other. Returns true when
    the gist lacks something this device has (the caller pushes); a re-derivation of the week is saved without a push. */
+/* olla-ticks.json (LA-OLLA-V2-SPEC.md §6.4): the city's dinner answers and its busy-season dates, written by the city ONLY, in
+   this same gist. Shaped as mergeReality's `from`, so it merges like a third device; this app never writes it. A file that does
+   not parse, or carries another version, is no reading — never a reason to fail the sync. */
+const TICKS_FILENAME = 'olla-ticks.json';
+function ollaTicksOf(gist) {
+  const f = gist && gist.files && gist.files[TICKS_FILENAME];
+  if (!f || typeof f.content !== 'string') return null;
+  try { const t = JSON.parse(f.content); return (t && typeof t === 'object' && t.v === 1) ? t : null; } catch (e) { return null; }
+}
 async function syncPull(force = false) {
   if (!isSyncEnabled()) return false;
   try {
@@ -3804,6 +3823,8 @@ async function syncPull(force = false) {
       OLLA.mergeReality(state, remote);
       needPush = localModified > remoteModified || OLLA.mergeReality(JSON.parse(JSON.stringify(remote)), state) > 0;
     }
+    const ticks = ollaTicksOf(gist);
+    if (ticks && OLLA.mergeReality(state, ticks) > 0) needPush = true;   // state already holds olla.json's reality: a tick it gains is one olla.json lacks
     try { ollaRebuild(); } catch (e) { losErr('olla.rebuild.fail', { err: String((e && e.message) || e).slice(0, 160) }); }
     state.settings.sync.lastSyncedAt = Date.now();
     suppressSync = true; save({ markModified: false, push: false }); suppressSync = false;
@@ -3827,6 +3848,12 @@ async function syncPush() {
         suppressSync = true; save({ markModified: false, push: false }); suppressSync = false;
         renderAll();
       }
+    }
+    const ticks = ollaTicksOf(gist);
+    if (ticks && OLLA.mergeReality(state, ticks) > 0) {   // the city answered since our last pull: carry it into olla.json with this PATCH
+      try { ollaRebuild(); } catch (e) {}
+      suppressSync = true; save({ markModified: false, push: false }); suppressSync = false;
+      renderAll();
     }
     const content = JSON.stringify(cleanStateForSync(), null, 2);
     await gistFetch('PATCH', `/gists/${state.settings.sync.gistId}`, { files: { [GIST_FILENAME]: { content } } });   // olla.json ONLY

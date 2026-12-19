@@ -1126,9 +1126,10 @@ control('re-plant: the old ten-staple pantry (garlic, cumin, oil, soy… «alway
 }
 
 console.log('\n20. Sync (the shell): pull merges reality both ways and saves without a push; push GETs first, PATCHes olla.json only');
-function syncRig(local, remote, syncSrc) {
+function syncRig(local, remote, syncSrc, ticks) {
   const L = load(), calls = [], saves = [];
   const gist = { files: remote ? { 'olla.json': { content: JSON.stringify(remote) } } : {} };
+  if (ticks) gist.files['olla-ticks.json'] = { content: typeof ticks === 'string' ? ticks : JSON.stringify(ticks) };
   L.ctx.__calls = calls; L.ctx.__saves = saves; L.ctx.__gist = gist; L.ctx.__local = local;
   const stubs = [
     "var GIST_FILENAME = 'olla.json';",
@@ -1291,7 +1292,66 @@ const oneTrip = O2 => { const s = v3(null, null); s.plan = O2.buildWeek(s, MON2,
   ok('cena-congelada is in INGREDIENTS, section Congelados', (H.ingredients['cena-congelada'] || {}).section === 'Congelados');
 }
 
+console.log('\n36. The busy season (LeandroOS «temporada», via olla-ticks.json): assembly only on its dates; the season is reality, unioned');
+const S36 = ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10', '2026-10-11'];
+const cooksOf = (O2, s) => Object.keys(s.plan.days).filter(d => s.plan.days[d].cook).map(d => ({ d, r: O2.recipeById(s, s.plan.days[d].cook.recipe) }));
+const seasonWeek = (L, season) => { const s = v3(L.O, L.seed, x => { x.ladder.rung = 2; if (season) x.season = season.slice(); }); s.plan = L.O.buildWeek(s, MON2, hm('09:00')); return s; };
+{
+  const off = cooksOf(O, seasonWeek(BASE, null)), on = seasonWeek(BASE, S36), onC = cooksOf(O, on);
+  ok('control arm: without a season, rung 2 seats a real (non-assembly) cook', off.some(c => !c.r.assembly), off.map(c => c.d + ' ' + c.r.id).join(', '));
+  ok('in a season every seated cook is assembly («armar»)', onC.length > 0 && onC.every(c => c.r.assembly && O.verbFor(c.r) === 'armar'), onC.map(c => c.d + ' ' + c.r.id).join(', '));
+  ok('…and every dinner still has a row (assembly, freezer or home — never a hole)', S36.every(d => !on.plan.days[d] || (on.plan.days[d].dinner && on.plan.days[d].dinner.kind)));
+  const outside = seasonWeek(BASE, ['2026-10-05']), late = cooksOf(O, outside).filter(c => c.d > '2026-10-05');
+  ok('a date outside the season cooks as before', late.some(c => !c.r.assembly), late.map(c => c.d + ' ' + c.r.id).join(', '));
+  const a = mk(), b = mk(); a.season = ['2026-10-07']; b.season = ['2026-10-05', '2026-10-07', 'nope'];
+  const n = O.mergeReality(a, b);
+  ok('mergeReality unions the season, sorted, and drops what is not a date', n === 1 && JSON.stringify(a.season) === JSON.stringify(['2026-10-05', '2026-10-07']), JSON.stringify(a.season));
+  ok('…idempotent, and a copy with no season never shrinks it', O.mergeReality(a, b) === 0 && O.mergeReality(a, mk()) === 0 && a.season.length === 2);
+}
+control('re-plant: the pool ignores the season → a real cook is seated inside it', () => {
+  const B = replant('engine', " && (!seasonal || r.assembly));", ");");
+  return cooksOf(B.O, seasonWeek(B, S36)).every(c => c.r.assembly);
+});
+control('re-plant: mergeReality forgets the season → the PWA never learns it', () => {
+  const B = replant('engine', "    if (Array.isArray(from.season)) {", "    if (false) {");
+  const a = mkWith(B.seed), b = mkWith(B.seed); b.season = ['2026-10-07']; B.O.mergeReality(a, b); return Array.isArray(a.season) && a.season.length === 1;
+});
+
+const ticksCase = async (syncSrc) => {
+  const out = {};
+  const T = { v: 1, log: { [WED + ':dinner']: [{ s: 'out', at: AT(WED, '20:00'), src: 'city' }] }, cooks: {}, season: ['2026-10-12'] };
+  { // pull: the city's dinner answer and season reach state, and the gist lacks them → push
+    const local = syncState(), remote = JSON.parse(JSON.stringify(local)); local.lastModified = 100; remote.lastModified = 100;
+    const R = syncRig(local, remote, syncSrc, T), need = await R.api.syncPull(), st = R.api.get();
+    out.pullLog = !!(O.effLog(st, WED, 'dinner') && O.effLog(st, WED, 'dinner').s === 'out');
+    out.pullSeason = Array.isArray(st.season) && st.season.indexOf('2026-10-12') >= 0;
+    out.pullPush = need === true;
+  }
+  { // push: carried into olla.json, and the PATCH still names olla.json only (the ticks file is the city's)
+    const local = syncState(), remote = JSON.parse(JSON.stringify(local)); local.lastModified = 200; remote.lastModified = 100;
+    const R = syncRig(local, remote, syncSrc, T); await R.api.syncPush();
+    const patch = R.calls.find(c => c.method === 'PATCH'), pushed = patch && JSON.parse(patch.body.files['olla.json'].content);
+    out.pushLog = !!(pushed && O.effLog(pushed, WED, 'dinner') && pushed.season && pushed.season.length === 1);
+    out.pushOnly = !!patch && JSON.stringify(Object.keys(patch.body.files)) === JSON.stringify(['olla.json']);
+  }
+  { // a ticks file that does not parse is no reading, never a failed sync
+    const local = syncState(), remote = JSON.parse(JSON.stringify(local));
+    const R = syncRig(local, remote, syncSrc, '{not json'); await R.api.syncPull();
+    out.junk = !!R.api.get() && !R.api.get().season;
+  }
+  return out;
+};
+
 (async () => {
+  const t = await ticksCase();
+  ok('pull merges the city\'s dinner answer (olla-ticks.json)', t.pullLog);
+  ok('…and its season dates', t.pullSeason);
+  ok('…and asks to push them into olla.json', t.pullPush);
+  ok('push carries the city\'s answer and season into olla.json', t.pushLog);
+  ok('…and still PATCHes olla.json only (the ticks file is the city\'s)', t.pushOnly);
+  ok('a ticks file that does not parse is ignored, not fatal', t.junk);
+  redIf('re-plant: pull ignores the ticks file → the city\'s answer never reaches the phone', (await ticksCase(replant('sync', "    if (ticks && OLLA.mergeReality(state, ticks) > 0) needPush = true;", '').SYNC)).pullLog);
+  redIf('re-plant: push ignores the ticks file → olla.json never carries it', (await ticksCase(replant('sync', "    if (ticks && OLLA.mergeReality(state, ticks) > 0) {   // the city", "    if (false) {   // the city").SYNC)).pushLog);
   const r = await syncCase();
   ok('pull, remote newer: adopts its settings and keeps this device\'s sync credentials', r.adopt);
   ok('…and keeps this device\'s log entry (reality is merged, never overwritten)', r.keepMine);
