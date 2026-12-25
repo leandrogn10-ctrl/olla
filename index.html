@@ -2143,13 +2143,58 @@ const OLLA = (function () {
     return n;
   }
 
+  /* ── CLAUDE DUET (olla-duet.json) ── changes he asked Claude Duet for, in order: {id, at, day, now, …}. Two sorts:
+       {real: {log, cooks, extra, likes, groceries}}   something that HAPPENED. It merges like another device's reality.
+       {row: {date, slot, to}, was}                    a change to the PLAN; `to` and `was` are rowTag strings.
+     One rule for the phone, the city and the server: each change lands once (state.duetSeen: +at landed, −at did not), and a row
+     he set by hand since keeps HIS value. A plan change is replayed at the hour it was MADE (day, now), so a copy that wakes up
+     days later still seats Wednesday's cook instead of refusing it as past. */
+  function rowTag(state, date, slot) {   // what his hand says about a row: 'rule', or 'hand:<kind>', or 'hand:cook:<recipe>'
+    const day = planDay(state, date) || {}, r = day[slot], c = day.cook;
+    if (slot === 'dinner' && c && c.hand && (!r || r.kind === 'cook')) return 'hand:cook:' + (c.recipe || '');
+    return r && r.hand ? 'hand:' + r.kind : 'rule';
+  }
+  function setRow(state, date, slot, to, today, now) {
+    const m = /^hand:([a-z]+)(?::(.*))?$/.exec(String(to));
+    if (to === 'rule') return rowTag(state, date, slot) === 'rule' ? { ok: true } : backToRule(state, date, slot, today, now);
+    if (!m) return { ok: false, why: 'tipo inválido' };
+    if (m[1] !== 'cook') return setKind(state, date, slot, m[1], today, now);
+    const r = (planDay(state, date) || {})[slot];
+    if (slot !== 'dinner') return { ok: false, why: 'se cocina para la cena' };
+    const was = state.plan;
+    if (r && r.hand && r.kind !== 'cook') { const k = setKind(state, date, slot, 'cook', today, now); if (!k.ok) return k; }   // his «fuera» holds the dinner row: it has to become a cook before it can have a dish
+    const res = m[2] ? setCookRecipe(state, date, m[2], today, now) : setKind(state, date, slot, 'cook', today, now);
+    if (!res.ok) state.plan = was;   // all of it or none of it
+    return res;
+  }
+  function replayDuet(state, file, today, now) {   // → how many changes this copy had not seen
+    if (!state || !file || !Array.isArray(file.ops)) return 0;
+    const seen = {}, old = state.duetSeen || {}, live = {}; let n = 0, moved = false;
+    file.ops.forEach(o => { if (o && o.id) live[o.id] = 1; });
+    Object.keys(old).forEach(id => { if (live[id]) seen[id] = old[id]; });
+    file.ops.forEach(o => { if (o && o.id && o.real && typeof o.real === 'object') { mergeReality(state, o.real); if (!seen[o.id]) { seen[o.id] = +o.at || 1; n++; } } });   // every time: a merge that finds nothing new changes nothing
+    file.ops.forEach(o => {
+      if (!o || !o.id || !o.row || seen[o.id]) return;
+      const r = o.row, cur = rowTag(state, r.date, r.slot); let res = { ok: false };
+      if (cur === 'rule' || cur === o.was) {
+        const late = o.day <= today, d = late ? o.day : today, t = late ? o.now : now, was = (state.plan && state.plan.days) || {};
+        try { res = setRow(state, r.date, r.slot, r.to, d, t); } catch (e) { res = { ok: false }; }
+        if (res.ok) { moved = true; Object.keys(was).forEach(k => { if (k <= today && k !== r.date) state.plan.days[k] = was[k]; }); }   // re-deriving from the hour it was made must not rewrite the days since: they are a record
+      }
+      seen[o.id] = (res.ok ? 1 : -1) * (+o.at || 1); n++;
+    });
+    state.duetSeen = seen;
+    if (moved) state.plan = buildWeek(state, today, now);
+    return n;
+  }
+
   return { SLOTS, MEALS, KINDS, SECTIONS, ymd, parse, addDays, dow, diffDays, weekStart, isoWeek, hm, fmtHM,
            windowsFor, hallDay, outDay, trainDay, slotsFor, eatAt, tripMinutes, weeklyTrip, tripDayFor, cookDay, inSeason, freezerTarget,
            recipeById, ingredient, eligible, maxServings, gearOk, verbFor, batchable,
            liveEntries, effLog, effCook, reality, potNow, freezer, expired, cookState, questions, cookSlot,
            buildWeek, trimSwipes, swipesUsed, validateWeek, editable, canLog, setKind, nextKind, setCookRecipe, backToRule,
            logMeal, logCook, freeze, like, addBatch, pickRecipe, scaleIngredients, stepTimer, remateFor,
-           shopping, check, listText, rescue, nextAction, weekRegister, minutesFor, slotLabel, project, mergeReality,
+           shopping, check, listText, rescue, nextAction, weekRegister, minutesFor, slotLabel, project, mergeReality, rowTag, setRow, replayDuet,
            rungCheck, rungUp };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = OLLA;
@@ -3793,11 +3838,15 @@ function scheduleSyncPush() { if (!isSyncEnabled()) return; clearTimeout(syncPus
 /* olla-ticks.json (LA-OLLA-V2-SPEC.md §6.4): the city's dinner answers and its busy-season dates, written by the city ONLY, in
    this same gist. Shaped as mergeReality's `from`, so it merges like a third device; this app never writes it. A file that does
    not parse, or carries another version, is no reading — never a reason to fail the sync. */
-const TICKS_FILENAME = 'olla-ticks.json';
-function ollaTicksOf(gist) {
-  const f = gist && gist.files && gist.files[TICKS_FILENAME];
+const TICKS_FILENAME = 'olla-ticks.json', DUET_FILENAME = 'olla-duet.json';   // the second: what he asked Claude Duet to change, written by the server ONLY (OLLA.replayDuet)
+function ollaTicksOf(gist, name) {
+  const f = gist && gist.files && gist.files[name || TICKS_FILENAME];
   if (!f || typeof f.content !== 'string') return null;
   try { const t = JSON.parse(f.content); return (t && typeof t === 'object' && t.v === 1) ? t : null; } catch (e) { return null; }
+}
+function ollaDuetFold(gist) {   // Claude Duet's changes, each once → how many this copy had not seen
+  const d = ollaTicksOf(gist, DUET_FILENAME); if (!d) return 0;
+  const c = ollaClock(); return OLLA.replayDuet(state, d, c.today, c.now);
 }
 async function syncPull(force = false) {
   if (!isSyncEnabled()) return false;
@@ -3824,6 +3873,7 @@ async function syncPull(force = false) {
       needPush = localModified > remoteModified || OLLA.mergeReality(JSON.parse(JSON.stringify(remote)), state) > 0;
     }
     const ticks = ollaTicksOf(gist);
+    if (ollaDuetFold(gist)) needPush = true;
     if (ticks && OLLA.mergeReality(state, ticks) > 0) needPush = true;   // state already holds olla.json's reality: a tick it gains is one olla.json lacks
     try { ollaRebuild(); } catch (e) { losErr('olla.rebuild.fail', { err: String((e && e.message) || e).slice(0, 160) }); }
     state.settings.sync.lastSyncedAt = Date.now();
@@ -3849,8 +3899,8 @@ async function syncPush() {
         renderAll();
       }
     }
-    const ticks = ollaTicksOf(gist);
-    if (ticks && OLLA.mergeReality(state, ticks) > 0) {   // the city answered since our last pull: carry it into olla.json with this PATCH
+    const ticks = ollaTicksOf(gist), duet = ollaDuetFold(gist);
+    if ((ticks && OLLA.mergeReality(state, ticks) > 0) || duet) {   // the city answered since our last pull: carry it into olla.json with this PATCH
       try { ollaRebuild(); } catch (e) {}
       suppressSync = true; save({ markModified: false, push: false }); suppressSync = false;
       renderAll();

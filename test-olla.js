@@ -1126,10 +1126,11 @@ control('re-plant: the old ten-staple pantry (garlic, cumin, oil, soy… «alway
 }
 
 console.log('\n20. Sync (the shell): pull merges reality both ways and saves without a push; push GETs first, PATCHes olla.json only');
-function syncRig(local, remote, syncSrc, ticks) {
+function syncRig(local, remote, syncSrc, ticks, duet) {
   const L = load(), calls = [], saves = [];
   const gist = { files: remote ? { 'olla.json': { content: JSON.stringify(remote) } } : {} };
   if (ticks) gist.files['olla-ticks.json'] = { content: typeof ticks === 'string' ? ticks : JSON.stringify(ticks) };
+  if (duet) gist.files['olla-duet.json'] = { content: typeof duet === 'string' ? duet : JSON.stringify(duet) };
   L.ctx.__calls = calls; L.ctx.__saves = saves; L.ctx.__gist = gist; L.ctx.__local = local;
   const stubs = [
     "var GIST_FILENAME = 'olla.json';",
@@ -1342,7 +1343,58 @@ const ticksCase = async (syncSrc) => {
   return out;
 };
 
+console.log('\n37. Claude Duet (olla-duet.json): each change once, at the hour it was made; his own hand wins');
+{
+  const D = (...ops) => ({ v: 1, ops: ops.map((o, i) => Object.assign({ id: 'd' + i, at: AT(MON2, '09:00') + i, day: MON2, now: hm('09:00') }, o)) });
+  const wk = (B, patch) => { const s = v3(B.O, B.seed, patch); s.plan = B.O.buildWeek(s, MON2, hm('09:00')); return s; };
+  const out = to => ({ row: { date: FRI2, slot: 'dinner', to }, was: 'rule' });
+  const tagAfter = (B, s, file, day, now) => { B.O.replayDuet(s, file, day || MON2, hm(now || '09:05')); s.plan = B.O.buildWeek(s, day || MON2, hm(now || '09:05')); return B.O.rowTag(s, FRI2, 'dinner'); };
+  const s = wk(BASE);
+  ok('a plan change lands, as his hand', tagAfter(BASE, s, D(out('hand:out'))) === 'hand:out' && s.plan.days[FRI2].dinner.kind === 'out', hash(s.plan.days[FRI2]));
+  ok('…once: a second pull finds nothing new', O.replayDuet(s, D(out('hand:out')), MON2, hm('09:06')) === 0);
+  O.setKind(s, FRI2, 'dinner', 'home', MON2, hm('09:10'));
+  ok('…and a row he sets afterwards stays his', tagAfter(BASE, s, D(out('hand:out'))) === 'hand:home');
+  const his = B => { const x = wk(B); B.O.setKind(x, FRI2, 'dinner', 'home', MON2, hm('09:01')); return tagAfter(B, x, D(out('hand:out'))); };
+  ok('a row he set by hand meanwhile is not overwritten', his(BASE) === 'hand:home');
+  control('re-plant: Duet\'s change beats his hand', () => his(replant('engine', "if (cur === 'rule' || cur === o.was) {", 'if (true) {')) === 'hand:home');
+  const back = wk(BASE); tagAfter(BASE, back, D(out('hand:out'), { row: { date: FRI2, slot: 'dinner', to: 'rule' }, was: 'hand:out' }));
+  ok('a change and its undo leave the week as the rule had it', hash(back.plan) === hash(wk(BASE).plan), hash(back.plan.days[FRI2]));
+  const dish = B => { const x = wk(B); const r = x.recipes.find(q => q.id === 'chaufa-express'); if (!r || (x.plan.days[WED2].cook || {}).recipe === r.id) throw new Error('fixture: the dish must exist and differ from the planned one'); return { x, id: r.id, f: D({ row: { date: WED2, slot: 'dinner', to: 'hand:cook:' + r.id }, was: 'rule' }) }; };
+  const c = dish(BASE); O.replayDuet(c.x, c.f, MON2, hm('09:05')); ok('a dish for a cook day', O.rowTag(c.x, WED2, 'dinner') === 'hand:cook:' + c.id && c.x.plan.days[WED2].cook.recipe === c.id, hash(c.x.plan.days[WED2]));
+  const c0 = dish(BASE); O.replayDuet(c0.x, D({ row: { date: WED2, slot: 'dinner', to: 'hand:out' }, was: 'rule' }, { row: { date: WED2, slot: 'dinner', to: 'hand:cook:' + c0.id }, was: 'hand:out' }), MON2, hm('09:05'));
+  ok('…also over a night marked out', c0.x.plan.days[WED2].dinner.kind === 'cook' && c0.x.plan.days[WED2].cook.recipe === c0.id, hash(c0.x.plan.days[WED2]));
+  const lateCook = B => { const k = dish(B); B.O.replayDuet(k.x, k.f, FRI2, hm('10:00')); k.x.plan = B.O.buildWeek(k.x, FRI2, hm('10:00')); return !!(k.x.plan.days[WED2] && k.x.plan.days[WED2].cook && k.x.plan.days[WED2].cook.recipe === k.id); };
+  ok('a copy that wakes up on Friday still seats Wednesday\'s cook', lateCook(BASE));
+  control('re-plant: replayed at today\'s clock → Wednesday is «already past»', () => lateCook(replant('engine', 'const late = o.day <= today,', 'const late = false,')));
+  const record = B => { const x = wk(B); x.plan.days[WED2].cook.recipe = 'oyakodon'; const h = hash(x.plan.days[WED2]); B.O.replayDuet(x, D({ row: { date: SUN2, slot: 'dinner', to: 'hand:out' }, was: 'rule' }), FRI2, hm('10:00')); return hash(x.plan.days[WED2]) === h && B.O.rowTag(x, SUN2, 'dinner') === 'hand:out'; };
+  ok('a late replay rewrites the day he changed, never the days since', record(BASE));
+  control('re-plant: the days since are re-derived → Wednesday\'s cook becomes another dish', () => record(replant('engine', "if (k <= today && k !== r.date) state.plan.days[k] = was[k];", '')));
+  const refused = B => { const x = wk(B); B.O.setKind(x, WED2, 'dinner', 'out', MON2, hm('09:00')); const h = hash(x.plan); const r = B.O.setRow(x, WED2, 'dinner', 'hand:cook:atun-huevo-bowl', MON2, hm('09:01')); return !r.ok && hash(x.plan) === h; };
+  ok('a dish the kitchen refuses leaves the night exactly as it was', refused(BASE));
+  control('re-plant: a refused dish still turns «fuera» into a cook', () => refused(replant('engine', "if (!res.ok) state.plan = was;", '')));
+  const ate = D({ real: { log: { [MON2 + ':lunch']: [{ s: 'other', what: 'ceviche', at: AT(MON2, '13:00') }] } } }), m = wk(BASE);
+  O.replayDuet(m, ate, MON2, hm('13:05')); O.replayDuet(m, ate, MON2, hm('13:06'));
+  ok('what he ate merges once', O.effLog(m, MON2, 'lunch').what === 'ceviche' && m.log[MON2 + ':lunch'].length === 1);
+  const old = wk(BASE); old.duetSeen = { d0: 5 }; O.replayDuet(old, ate, MON2, hm('13:05')); ok('…even on a copy that says it saw it but lost it', !!O.effLog(old, MON2, 'lunch'));
+  const junk = wk(BASE), was = hash(junk.plan); O.replayDuet(junk, { ops: [null, { id: 'x' }, { id: 'y', row: { date: 'nope', slot: 'dinner', to: 'hand:out' }, was: 'rule' }, { id: 'z', row: { date: FRI2, slot: 'lunch', to: 'hand:cook' }, was: 'rule', day: MON2, now: 540 }] }, MON2, 540);
+  ok('nonsense changes nothing', hash(junk.plan) === was);
+  const mig = H.appMigrate(JSON.parse(JSON.stringify(Object.assign(wk(BASE), { duetSeen: { d0: 5 } })))); ok('what it has seen survives a reload', mig.duetSeen.d0 === 5);
+}
+const duetCase = async (syncSrc) => {
+  const local = syncState(), remote = JSON.parse(JSON.stringify(local)); local.lastModified = 100; remote.lastModified = 100;
+  const f = { v: 1, ops: [{ id: 'dx', at: 5, day: '2026-10-01', now: 700, real: { log: { [WED + ':lunch']: [{ s: 'out', at: 5 }] } } }] };
+  const P = syncRig(local, remote, syncSrc, null, f), need = await P.api.syncPull();
+  const l2 = syncState(), Q = syncRig(l2, JSON.parse(JSON.stringify(l2)), syncSrc, null, f); await Q.api.syncPush();
+  const patch = Q.calls.find(x => x.method === 'PATCH'), pushed = JSON.parse(patch.body.files['olla.json'].content);
+  return { pull: !!O.effLog(P.api.get(), WED, 'lunch') && need === true, push: !!O.effLog(pushed, WED, 'lunch') && pushed.duetSeen.dx === 5, only: Object.keys(patch.body.files).join() === 'olla.json' };
+};
+
 (async () => {
+  const d = await duetCase();
+  ok('pull lays Duet\'s changes over this copy and asks to push', d.pull);
+  ok('push carries them, and what was seen, into olla.json', d.push);
+  ok('…and never writes Duet\'s list', d.only);
+  redIf('re-plant: the sync never folds them', (await duetCase(replant('sync', "const c = ollaClock(); return OLLA.replayDuet(state, d, c.today, c.now);", 'return 0;').SYNC).catch(() => ({}))).pull);
   const t = await ticksCase();
   ok('pull merges the city\'s dinner answer (olla-ticks.json)', t.pullLog);
   ok('…and its season dates', t.pullSeason);
@@ -1351,7 +1403,7 @@ const ticksCase = async (syncSrc) => {
   ok('…and still PATCHes olla.json only (the ticks file is the city\'s)', t.pushOnly);
   ok('a ticks file that does not parse is ignored, not fatal', t.junk);
   redIf('re-plant: pull ignores the ticks file → the city\'s answer never reaches the phone', (await ticksCase(replant('sync', "    if (ticks && OLLA.mergeReality(state, ticks) > 0) needPush = true;", '').SYNC)).pullLog);
-  redIf('re-plant: push ignores the ticks file → olla.json never carries it', (await ticksCase(replant('sync', "    if (ticks && OLLA.mergeReality(state, ticks) > 0) {   // the city", "    if (false) {   // the city").SYNC)).pushLog);
+  redIf('re-plant: push ignores the ticks file → olla.json never carries it', (await ticksCase(replant('sync', "    if ((ticks && OLLA.mergeReality(state, ticks) > 0) || duet) {   // the city", "    if (false) {   // the city").SYNC)).pushLog);
   const r = await syncCase();
   ok('pull, remote newer: adopts its settings and keeps this device\'s sync credentials', r.adopt);
   ok('…and keeps this device\'s log entry (reality is merged, never overwritten)', r.keepMine);
