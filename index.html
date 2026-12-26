@@ -2102,6 +2102,15 @@ const OLLA = (function () {
     const rec = r.recipe && recipeById(state, r.recipe); return rec ? rec.name : 'de la nevera';
   }
 
+  /* A meal he answered says what HAPPENED, not what was planned: «cené fuera» used to be published as the pot, «eaten» (25-dic-2026). */
+  function loggedLabel(state, date, slot, e) {
+    if (e.what) return e.what;
+    if (e.s === 'out') return 'fuera';
+    if (e.s === 'skipped') return 'no comió';
+    if (e.s === 'other') return 'otra cosa';
+    return (e.of && e.of !== plannedBatchOf(planDay(state, date), slot) && batchName(state, e.of)) || slotLabel(state, date, slot);
+  }
+
   /* THE PROJECTION `pub` — what the city and the Worker read (§2.7, a FROZEN contract). Integers only (Swift `Int`). */
   function project(state, today, now, at) {
     const S = S_(state), N = numNow(now), st = S.store || {}, R = reality(state, today, N), sh = shopping(state, today, N);
@@ -2114,7 +2123,7 @@ const OLLA = (function () {
       const o = { train: !!day.train };
       MEALS.forEach(sl => {
         const r = day[sl], e = effLog(state, d, sl), bid = plannedBatchOf(day, sl), b = bid && R.byId[bid];
-        o[sl] = { kind: r.kind, sub: trunc((e && e.what) || slotLabel(state, d, sl), 60), min: minutesFor(state, d, sl), logged: !!e, at: int(eatAt(state, d, sl)),
+        o[sl] = { kind: r.kind, sub: trunc(e ? loggedLabel(state, d, sl, e) : slotLabel(state, d, sl), 60), min: minutesFor(state, d, sl), logged: !!e, ...(e ? { did: e.s } : {}), at: int(eatAt(state, d, sl)),
                   real: (r.kind === 'leftover' || r.kind === 'cook') ? !!(b && realB(b)) : true };
       });
       o.cook = null;

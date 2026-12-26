@@ -1423,6 +1423,20 @@ console.log('\n38. Days away: nothing is cooked, bought or eaten here; what his 
   ok('the city\'s projection carries the days, with no cook and no shop', (() => { const p = O.project(s, MON2, N9, 1); return p.days[WED2].dinner.kind === 'out' && !p.days[WED2].cook && !p.days[WED2].shop && Object.keys(p.days).length === 7; })());
   ok('it survives a reload', H.appMigrate(JSON.parse(hash(s))).away[WED2].v === true);
 }
+console.log('\n39. An answered meal is published as what happened, never as the dish that was planned');
+{
+  const n = hm('20:00'), pub = (B, entry) => { const s = v3(B.O, B.seed); s.plan = B.O.buildWeek(s, SAT2, hm('08:00')); const plan = B.O.project(s, SAT2, n, 1).days[SAT2].dinner; if (entry) B.O.logMeal(s, SAT2, 'dinner', entry(s, B.O), SAT2, n, 5); return { plan, d: B.O.project(s, SAT2, n, 2).days[SAT2].dinner }; };
+  const out = pub(BASE, () => ({ s: 'out' })), skip = pub(BASE, () => ({ s: 'skipped' })), oth = pub(BASE, () => ({ s: 'other' })), named = pub(BASE, () => ({ s: 'out', what: 'Ceviche' })), ate = pub(BASE, () => ({ s: 'ate' })), none = pub(BASE);
+  ok('fixture: the planned dinner is a dish of its own', out.plan.sub.length > 5 && !/fuera/.test(out.plan.sub) && !out.plan.logged, out.plan.sub);
+  ok('he ate out: «fuera», not the planned dish', out.d.sub === 'fuera' && out.d.logged === true && out.d.did === 'out', hash(out.d));
+  ok('skipped and something else say so', skip.d.sub === 'no comió' && skip.d.did === 'skipped' && oth.d.sub === 'otra cosa' && oth.d.did === 'other', hash([skip.d, oth.d]));
+  ok('his own words win', named.d.sub === 'Ceviche', named.d.sub);
+  ok('eaten as planned keeps the dish; unanswered carries no answer', ate.d.sub === ate.plan.sub && ate.d.did === 'ate' && none.d.sub === none.plan.sub && !('did' in none.d), hash([ate.d, none.d]));
+  const pot = B => { const s = v3(B.O, B.seed); s.plan = B.O.buildWeek(s, SAT2, hm('08:00')); B.O.logMeal(s, SAT2, 'lunch', { s: 'other', what: 'Locro de mamá', left: 2 }, SAT2, n, 5); const id = Object.keys(s.extra)[0]; const r = B.O.logMeal(s, SAT2, 'dinner', { s: 'ate', of: id }, SAT2, n, 6); return r.ok && B.O.project(s, SAT2, n, 7).days[SAT2].dinner.sub; };
+  ok('eaten from another pot: that pot\'s name', pot(BASE) === 'Locro de mamá', String(pot(BASE)));
+  control('re-plant: an answered meal is published as the planned dish', () => pub(replant('engine', 'e ? loggedLabel(state, d, sl, e) : slotLabel(state, d, sl)', '(e && e.what) || slotLabel(state, d, sl)'), () => ({ s: 'out' })).d.sub === 'fuera');
+  control('re-plant: another pot is published as the planned dish', () => pot(replant('engine', 'e.of !== plannedBatchOf(planDay(state, date), slot) && ', 'false && ')) === 'Locro de mamá');
+}
 const duetCase = async (syncSrc) => {
   const local = syncState(), remote = JSON.parse(JSON.stringify(local)); local.lastModified = 100; remote.lastModified = 100;
   const f = { v: 1, ops: [{ id: 'dx', at: 5, day: '2026-10-01', now: 700, real: { log: { [WED + ':lunch']: [{ s: 'out', at: 5 }] } } }] };
