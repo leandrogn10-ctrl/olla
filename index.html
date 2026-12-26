@@ -1085,6 +1085,19 @@ const OLLA = (function () {
      olla-ticks.json. REALITY, not settings: unioned by mergeReality like a log entry, never written here. On such a date the
      planner seats only assembly («armar») — comprado es éxito — and the dinners it cannot cover fall to the freezer, then home. */
   function inSeason(state, date) { return !!(state && Array.isArray(state.season) && state.season.indexOf(date) >= 0); }
+  /* `state.away`: {date: {v, at}}, the days he is not in this kitchen (a trip home, a break). REALITY like a check, the later `at`
+     wins, so a trip can be cut short. On such a day nothing is cooked, bought or eaten from here, and nobody past it is cooked for
+     on it. What his hand had set stays underneath (`was`, `cookWas`) and comes back if the day does. */
+  function isAway(state, date) { const a = state && state.away && state.away[date]; return !!(a && a.v); }
+  function setAway(state, from, through, v, today, at) {
+    if (!parse(from) || !parse(through)) return { ok: false, why: 'fecha inválida' };
+    if (!isAt(at)) return { ok: false, why: 'falta la hora del registro (at)' };
+    if (from < today) return { ok: false, why: 'ese día ya pasó' };
+    const n = diffDays(from, through); if (n < 0) return { ok: false, why: 'el viaje termina antes de empezar' };
+    if (n > 120) return { ok: false, why: 'son más de 120 días' };
+    state.away = state.away || {}; for (let i = 0; i <= n; i++) state.away[addDays(from, i)] = { v: !!v, at };
+    return { ok: true };
+  }
   function cookDay(settings, date) { const cd = settings && settings.cookDays; return !Array.isArray(cd) || cd.indexOf(dow(date)) >= 0; }
   function freezerTarget(settings) { const f = settings && settings.freezer; return Math.max(0, int(f && f.target, 0)); }
 
@@ -1274,8 +1287,9 @@ const OLLA = (function () {
      an item bought the day it is cooked (the deli chicken), and for ANY item still unbought when the cook is today (or tomorrow,
      once today's store hours are gone) — unknown reads as unbought: the pot holds less when unsure. Everything bought, part of
      it TODAY: he is still walking home (`walk`). */
+  function justBack(state, date, today) { for (let i = 1; i <= 6; i++) { const T = addDays(date, -i); if (T < today) break; if (!isAway(state, T)) return false; } return true; }   // away every day before this one: whatever is not bought is bought the day he cooks
   function leadFor(state, rec, date, today, now) {
-    const S = S_(state), pantry = pantrySet(state), sameDayOnly = date === today || (date === addDays(today, 1) && !storeOpenAfter(S, now)) || tripDayFor(S, date) === date;   // v3: on the weekly walk's own day, what is not bought yet is bought THAT day — the cook waits for the walk (else the list seats a trip the day before)
+    const S = S_(state), pantry = pantrySet(state), sameDayOnly = date === today || (date === addDays(today, 1) && !storeOpenAfter(S, now)) || tripDayFor(S, date) === date || (date > today && justBack(state, date, today));   // v3: on the weekly walk's own day, what is not bought yet is bought THAT day — the cook waits for the walk (else the list seats a trip the day before)
     let lead = 0, boughtToday = false;
     (rec.ingredients || []).forEach(g => {
       const id = g.id || idForName(g.n) || (g.n ? '~' + slugOf(g.n) : null);   // the list's key for a v1 {n,q,u} item, so its check counts here too
@@ -1387,19 +1401,23 @@ const OLLA = (function () {
     const departed = (c, at) => { const r = recipeById(state, c.recipe); return at != null && !!r && N >= at - tripMinutes(S) && leadFor(state, r, today, today, N) > walkOf(S); };
     const fr = {};
     H.forEach(d => {
-      const o = old[d] || {}, train = trainDay(S, d), f = { d, train, rows: {}, pot: {}, keep: {}, cook: null, cookKeep: false };
+      const o = old[d] || {}, train = trainDay(S, d), f = { d, train, rows: {}, pot: {}, keep: {}, cook: null, cookKeep: false }, away = isAway(state, d), ocook = o.cook || (away ? null : o.cookWas) || null;
       (train ? SLOTS : MEALS).forEach(sl => {
-        const r = o[sl];
+        let r = o[sl];
         if (d === today && r && (effLog(state, d, sl) || slotPast(state, d, sl, today, N))) { f.rows[sl] = clone(r); f.keep[sl] = true; return; }
+        if (r && r.away) r = r.was || null;
+        if (away) { f.rows[sl] = { kind: 'out', away: true }; if (r && r.hand) f.rows[sl].was = clone(r); return; }
         if (r && r.hand) { f.rows[sl] = clone(r); if (r.kind === 'leftover') f.pot[sl] = 'hand'; else if (r.kind === 'cook' && sl === 'dinner') f.pot[sl] = 'cook'; return; }
         const rule = ruleRow(S, d, sl);
         if (rule) f.rows[sl] = rule; else f.pot[sl] = 'rule';
       });
-      if (o.cook) {
-        const oat = hm(o.cook.at), started = d === today && (effCook(state, o.cook.batch) || (oat != null && N >= oat) || (f.keep.dinner && f.rows.dinner && f.rows.dinner.kind === 'cook'));
-        if (started || (d === today && departed(o.cook, oat))) { f.cook = clone(o.cook); f.cookKeep = true; }
-        else if (o.cook.hand) f.cook = clone(o.cook);
+      if (ocook) {
+        const oat = hm(ocook.at), started = d === today && (effCook(state, ocook.batch) || (oat != null && N >= oat) || (f.keep.dinner && f.rows.dinner && f.rows.dinner.kind === 'cook'));
+        if (started || (d === today && departed(ocook, oat))) { f.cook = clone(ocook); f.cookKeep = true; }
+        else if (away) { if (ocook.hand) f.cookWas = clone(ocook); }
+        else if (ocook.hand) f.cook = clone(ocook);
       }
+      if (away && !f.cookWas && o.cookWas) f.cookWas = clone(o.cookWas);
       fr[d] = f;
     });
     // 1. the real pot, as of today/now: the past and today's kept rows only (the old plan's FUTURE rows are being re-derived)
@@ -1428,14 +1446,14 @@ const OLLA = (function () {
       if (commit) pot.forEach(b => { b.left = left[b.id]; });
       return { got, unfed };
     }
-    const capable = d => windowsFor(S, d).length > 0 && (cookDay(S, d) || !!(fr[d] && fr[d].cook && (fr[d].cook.hand || fr[d].cookKeep)));   // v3: the planner cooks only on cookDays; a hand or started cook still makes its day a stretch
+    const capable = d => !isAway(state, d) && windowsFor(S, d).length > 0 && (cookDay(S, d) || !!(fr[d] && fr[d].cook && (fr[d].cook.hand || fr[d].cookKeep)));   // v3: the planner cooks only on cookDays; a hand or started cook still makes its day a stretch
     function nextCapable(d) { for (let k = 1; k <= 14; k++) { const e = addDays(d, k); if (capable(e)) return e; } return addDays(d, 7); }
     function eatersIn(from, to, onlyHorizon) {   // pot-eating slots in [from, to), in time order; past the horizon the rule stands in
       const E = [];
       for (let d = from; d < to; d = addDays(d, 1)) {
         const f = fr[d];
         if (f) { (f.train ? SLOTS : MEALS).forEach(sl => { const k = f.pot[sl]; if (!k) return; if (k === 'cook' && d !== from) return; const r = f.rows[sl] || {}; E.push({ d, sl, t: eatAt(state, d, sl), kind: k, of: r.of || null, ofHand: !!(k === 'hand' && r.ofHand && r.of) }); }); }
-        else if (!onlyHorizon) MEALS.forEach(sl => { if (sl === 'bf' || ruleRow(S, d, sl)) return; E.push({ d, sl, t: eatAt(state, d, sl), kind: 'rule', of: null, ofHand: false }); });
+        else if (!onlyHorizon && !isAway(state, d)) MEALS.forEach(sl => { if (sl === 'bf' || ruleRow(S, d, sl)) return; E.push({ d, sl, t: eatAt(state, d, sl), kind: 'rule', of: null, ofHand: false }); });
       }
       return E;
     }
@@ -1490,7 +1508,7 @@ const OLLA = (function () {
       } else if (capable(s)) cookB = seatCook(s, f);
       commit(s, end, cookB);
     });
-    H.forEach(d => { const f = fr[d], day = { train: f.train }; (f.train ? SLOTS : MEALS).forEach(sl => { day[sl] = f.rows[sl]; }); if (f.cook) day.cook = f.cook; days[d] = day; });
+    H.forEach(d => { const f = fr[d], day = { train: f.train }; (f.train ? SLOTS : MEALS).forEach(sl => { day[sl] = f.rows[sl]; }); if (f.cook) day.cook = f.cook; if (f.cookWas) day.cookWas = f.cookWas; days[d] = day; });
     const plan = { via: 'fallback', days };
     trimSwipes(state, plan, today, N);
     return plan;
@@ -1556,6 +1574,7 @@ const OLLA = (function () {
     if (!parse(date)) return { ok: false, why: 'fecha inválida' };
     if (date < today) return { ok: false, why: 'ese día ya pasó' };
     if (SLOTS.indexOf(slot) < 0) return { ok: false, why: 'fila inválida' };
+    if (isAway(state, date)) return { ok: false, why: 'ese día estás de viaje' };
     if (slot === 'post' && !trainDay(S_(state), date)) return { ok: false, why: 'esa noche no hay pesas' };
     if (slotPast(state, date, slot, today, now) || effLog(state, date, slot)) return { ok: false, why: 'esa comida ya pasó — regístrala' };
     return { ok: true };
@@ -1599,6 +1618,7 @@ const OLLA = (function () {
   }
   function setCookRecipe(state, date, recipeId, today, now) {
     if (!parse(date) || date < today) return { ok: false, why: 'ese día ya pasó' };
+    if (isAway(state, date)) return { ok: false, why: 'ese día estás de viaje' };
     const rec = recipeById(state, recipeId); if (!rec) return { ok: false, why: 'receta desconocida' };
     if (rec.role !== 'main') return { ok: false, why: rec.name + ' no es un plato de fondo' };
     if (!eligible(state, rec)) return { ok: false, why: rec.name + ' está más arriba en la escalera, o falta un aparato' };
@@ -1811,7 +1831,8 @@ const OLLA = (function () {
     const pantry = pantrySet(state), checked = (state.groceries && state.groceries.checked) || {};
     const tomorrow = addDays(today, 1), H = []; for (let i = 0; i < 7; i++) H.push(addDays(today, i));
     const todayOpen = storeOpenAfter(S, N);
-    const needs = [];
+    const needs = [], here = T => !isAway(state, T), firstHere = H.find(T => here(T) && (T > today || todayOpen)) || null;
+    const trim = (lo, hi) => { while (lo <= hi && !here(lo)) lo = addDays(lo, 1); while (hi >= lo && !here(hi)) hi = addDays(hi, -1); return [lo, hi]; };   // he shops only on days he is here
     H.forEach(d => {
       const day = planDay(state, d); if (!day || !day.cook) return;
       const cs = cookState(state, d, today, now); if (cs !== 'planned' && cs !== 'due' && cs !== 'cooking') return;   // made, not made, unconfirmed: nothing left to buy (a cook whose hour came with the list still open keeps it)
@@ -1826,6 +1847,7 @@ const OLLA = (function () {
         const bw = info.buyWithin != null ? info.buyWithin : 5, hi0 = same ? d : addDays(d, -1), lo0 = addDays(d, -bw), seen = addDays(d, -6);
         let hi = hi0, lo = lo0 < today ? today : lo0;
         if (lo === today && !todayOpen) lo = tomorrow;                       // today's store hours are gone
+        [lo, hi] = trim(lo, hi);
         let late = false; if (hi < lo) { hi = lo = d; late = true; }
         needs.push({ id, info, q: it.q, u: it.u, need: d, cookAt: at, for: rec.name, lo, hi, late, stable: !!info.pantry || bw >= 30,
                      sw: [lo0 > seen ? lo0 : seen, hi0] });               // the dates a trip could have bought it for THIS cook (the plan sees 7 days ahead)
@@ -1849,13 +1871,14 @@ const OLLA = (function () {
       const info = ingredient(id), bw = info.buyWithin != null ? info.buyWithin : 5, hi0 = addDays(x.d, -1), lo0 = addDays(x.d, -bw), seen = addDays(x.d, -6);
       let hi = hi0, lo = lo0 < today ? today : lo0;
       if (lo === today && !todayOpen) lo = tomorrow;
+      [lo, hi] = trim(lo, hi);
       let late = false; if (hi < lo) { hi = lo = x.d; late = true; }
       needs.push({ id, info, q, u, need: x.d, cookAt: null, for: x.name, lo, hi, late, soft: true, stable: !!info.pantry || bw >= 30, sw: [lo0 > seen ? lo0 : seen, hi0] });
     }));
     // v3 §6.2 THE WEEKLY WALK. With `store.trip` set, every need whose window holds a trip day he can still make is bought ON that
     // day: one walk a week, sized for the week. A need whose window holds none (the deli chicken for a Saturday hand cook; Thursday's
     // cook once Wednesday's store hours are gone) keeps v2's own seating — a catch-up, never a second weekly day.
-    const wt = weeklyTrip(S), tripOK = T => T > today || (T === today && todayOpen);
+    const wt = weeklyTrip(S), tripOK = T => here(T) && (T > today || (T === today && todayOpen));
     if (wt) needs.forEach(x => { const c = []; for (let T = x.lo; T <= x.hi; T = addDays(T, 1)) if (dow(T) === wt.dow && tripOK(T)) c.push(T); if (c.length) x.lo = x.hi = x.stable ? c[0] : c[c.length - 1]; });
     const nextTrip = wt ? (H.find(T => dow(T) === wt.dow && tripOK(T)) || null) : null;
     // What a PAST trip bought. Checks are per item@trip and a trip's date passes, so each need is re-seated on the trip it
@@ -1873,7 +1896,7 @@ const OLLA = (function () {
     }
     const points = stabSoft(needs);
     const soft = needs.filter(x => x.soft);
-    if (!points.length && soft.length) points.push(todayOpen ? today : tomorrow);   // a week of nothing but leftovers and toppings still needs ONE trip for what the toppings call for
+    if (!points.length && soft.length) points.push(firstHere || (todayOpen ? today : tomorrow));   // a week of nothing but leftovers and toppings still needs ONE trip for what the toppings call for
     points.sort();
     needs.forEach(x => {
       const ps = points.filter(p => p >= x.lo && p <= x.hi); x.trip = x.stable ? ps[0] : ps[ps.length - 1];
@@ -1886,13 +1909,13 @@ const OLLA = (function () {
     const ride = {};
     H.forEach(d => { const day = planDay(state, d); if (!day) return; slotsFor(state, d).forEach(sl => { const r = day[sl]; if (!r || r.kind !== 'home' || !r.recipe) return; const rec = recipeById(state, r.recipe); if (!rec) return;
       scaleIngredients(state, rec, 1).forEach(it => { if (!it.id || it.opt || pantry[it.id]) return; const x = ride[it.id] || (ride[it.id] = { id: it.id, parts: {}, need: d, for: [] }); x.parts[it.u] = (x.parts[it.u] || 0) + it.q; if (x.for.indexOf(rec.name) < 0) x.for.push(rec.name); }); }); });
-    (S.weekly || []).forEach(id => { if (!ride[id]) ride[id] = { id, parts: {}, need: today, for: [] }; if (ride[id].for.indexOf('cada semana') < 0) ride[id].for.push('cada semana'); });
+    if (firstHere) (S.weekly || []).forEach(id => { if (!ride[id]) ride[id] = { id, parts: {}, need: today, for: [] }; if (ride[id].for.indexOf('cada semana') < 0) ride[id].for.push('cada semana'); });
     const rideIds = Object.keys(ride).filter(id => !pantry[id] && !boughtThisWeek(id)).sort();
-    const rideT = nextTrip || points[0] || (todayOpen ? today : tomorrow);   // the ride-alongs (and the freezer line) ride the weekly walk when there is one
+    const rideT = nextTrip || points[0] || firstHere || (todayOpen ? today : tomorrow);   // the ride-alongs (and the freezer line) ride the weekly walk when there is one
     // v3 §6.2 the freezer line: what tops the bought frozen dinners back up to the target, counted on the stock that will still be there
     // at the trip (a line already ticked keeps the quantity he bought — its own batch is dated the trip day, so it is never counted here)
     const target = freezerTarget(S); let fzQ = 0;
-    if (target > 0) {
+    if (target > 0 && firstHere) {
       const c = checked[FZ_ID + '@' + rideT];
       if (c && c.v) fzQ = Math.max(1, int(c.q, 1));
       else fzQ = Math.max(0, target - reality(state, today, now).batches.filter(b => b.src === 'bought-frozen' && b.state === 'made' && b.date < rideT && b.expires >= rideT).reduce((n, b) => n + Math.max(0, b.left), 0));
@@ -2060,7 +2083,7 @@ const OLLA = (function () {
   function minutesFor(state, date, slot) {
     const S = S_(state), day = planDay(state, date); if (!day || !day[slot]) return null;
     const r = day[slot], walk = (S.hall && S.hall.walkMin) || 10; let m;
-    if (r.kind === 'swipe') m = 2 * walk + 20; else if (r.kind === 'leftover') m = 15; else if (r.kind === 'home') m = 10; else if (r.kind === 'out') m = 60; else m = 20;
+    if (r.kind === 'swipe') m = 2 * walk + 20; else if (r.kind === 'leftover') m = 15; else if (r.kind === 'home') m = 10; else if (r.kind === 'out') m = r.away && slot === 'bf' ? 20 : r.away && slot === 'post' ? 10 : 60; else m = 20;
     return clamp(Math.round(m), 10, 180);
   }
   function batchName(state, id) {
@@ -2135,6 +2158,10 @@ const OLLA = (function () {
     into.groceries = into.groceries || {}; into.groceries.checked = (into.groceries.checked && typeof into.groceries.checked === 'object') ? into.groceries.checked : {};
     const fc = (from.groceries && from.groceries.checked) || {};
     Object.keys(fc).forEach(k => { const b = fc[k], a = into.groceries.checked[k]; if (b && typeof b === 'object' && later(b, a)) { into.groceries.checked[k] = clone(b); n++; } });
+    if (from.away && typeof from.away === 'object') {
+      into.away = (into.away && typeof into.away === 'object') ? into.away : {};
+      Object.keys(from.away).forEach(d => { const b = from.away[d]; if (b && typeof b === 'object' && parse(d) && later(b, into.away[d])) { into.away[d] = clone(b); n++; } });
+    }
     if (Array.isArray(from.season)) {   // a season only grows: the Mac's season is a LIST of dates, unioned the same way there
       const A = Array.isArray(into.season) ? into.season : [];
       from.season.forEach(d => { if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && A.indexOf(d) < 0) { A.push(d); n++; } });
@@ -2144,13 +2171,13 @@ const OLLA = (function () {
   }
 
   /* ── CLAUDE DUET (olla-duet.json) ── changes he asked Claude Duet for, in order: {id, at, day, now, …}. Two sorts:
-       {real: {log, cooks, extra, likes, groceries}}   something that HAPPENED. It merges like another device's reality.
+       {real: {log, cooks, extra, likes, groceries, away}}   something that HAPPENED. It merges like another device's reality.
        {row: {date, slot, to}, was}                    a change to the PLAN; `to` and `was` are rowTag strings.
      One rule for the phone, the city and the server: each change lands once (state.duetSeen: +at landed, −at did not), and a row
      he set by hand since keeps HIS value. A plan change is replayed at the hour it was MADE (day, now), so a copy that wakes up
      days later still seats Wednesday's cook instead of refusing it as past. */
   function rowTag(state, date, slot) {   // what his hand says about a row: 'rule', or 'hand:<kind>', or 'hand:cook:<recipe>'
-    const day = planDay(state, date) || {}, r = day[slot], c = day.cook;
+    const day = planDay(state, date) || {}, on = day[slot] && day[slot].away, r = on ? day[slot].was : day[slot], c = on ? day.cookWas : day.cook;   // on a travel day, what waits underneath
     if (slot === 'dinner' && c && c.hand && (!r || r.kind === 'cook')) return 'hand:cook:' + (c.recipe || '');
     return r && r.hand ? 'hand:' + r.kind : 'rule';
   }
@@ -2178,7 +2205,9 @@ const OLLA = (function () {
       const r = o.row, cur = rowTag(state, r.date, r.slot); let res = { ok: false };
       if (cur === 'rule' || cur === o.was) {
         const late = o.day <= today, d = late ? o.day : today, t = late ? o.now : now, was = (state.plan && state.plan.days) || {};
+        const away = state.away; delete state.away;                 // it was asked for before he left: it lands, and waits under the travel day
         try { res = setRow(state, r.date, r.slot, r.to, d, t); } catch (e) { res = { ok: false }; }
+        if (away) state.away = away;
         if (res.ok) { moved = true; Object.keys(was).forEach(k => { if (k <= today && k !== r.date) state.plan.days[k] = was[k]; }); }   // re-deriving from the hour it was made must not rewrite the days since: they are a record
       }
       seen[o.id] = (res.ok ? 1 : -1) * (+o.at || 1); n++;
@@ -2189,7 +2218,7 @@ const OLLA = (function () {
   }
 
   return { SLOTS, MEALS, KINDS, SECTIONS, ymd, parse, addDays, dow, diffDays, weekStart, isoWeek, hm, fmtHM,
-           windowsFor, hallDay, outDay, trainDay, slotsFor, eatAt, tripMinutes, weeklyTrip, tripDayFor, cookDay, inSeason, freezerTarget,
+           windowsFor, hallDay, outDay, trainDay, slotsFor, eatAt, tripMinutes, weeklyTrip, tripDayFor, cookDay, inSeason, isAway, setAway, freezerTarget,
            recipeById, ingredient, eligible, maxServings, gearOk, verbFor, batchable,
            liveEntries, effLog, effCook, reality, potNow, freezer, expired, cookState, questions, cookSlot,
            buildWeek, trimSwipes, swipesUsed, validateWeek, editable, canLog, setKind, nextKind, setCookRecipe, backToRule,

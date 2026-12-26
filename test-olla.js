@@ -164,7 +164,7 @@ control('re-plant v1\'s double apply: a nextKind that tries kinds on the REAL st
   const s = mkWith(B.seed); s.plan = B.O.buildWeek(s, WED, 0); const before = hash(s); B.O.nextKind(s, WED, 'lunch', WED, 0); return hash(s) === before;
 });
 control('re-plant: setCookRecipe without its past-date refusal rewrites the record', () => {
-  const B = replant('engine', "if (!parse(date) || date < today) return { ok: false, why: 'ese día ya pasó' };\n    const rec = recipeById(state, recipeId);", 'const rec = recipeById(state, recipeId);');
+  const B = replant('engine', "if (!parse(date) || date < today) return { ok: false, why: 'ese día ya pasó' };\n    if (isAway(state, date)) return { ok: false, why: 'ese día estás de viaje' };\n    const rec = recipeById(state, recipeId);", 'const rec = recipeById(state, recipeId);');
   const p = mkWith(B.seed); p.plan = B.O.buildWeek(p, WED, 0); p.plan.days[SAT0] = { train: false, bf: { kind: 'home', recipe: 'yogur-bowl' }, lunch: { kind: 'home', recipe: 'atun-huevo-bowl' }, dinner: { kind: 'home', recipe: 'atun-huevo-bowl' } };
   const ph = pastHash(p, WED); const r = B.O.setCookRecipe(p, SAT0, 'bowl-coreano', WED, 0); return !r.ok && pastHash(p, WED) === ph;
 });
@@ -966,7 +966,7 @@ const recedeCase = B => {
   ok('ticking the whole list in the store still frees the cook to the walk home', OLLA_hm(r.ticked) < OLLA_hm(r.at0) && OLLA_hm(r.ticked) >= hm('13:20') + 10, r.ticked);
 }
 control('re-plant the re-seat: an unticked cook recedes behind the clock on every rebuild', () => { const r = recedeCase(replant('engine',
-  'if (started || (d === today && departed(o.cook, oat))) {', 'if (started) {')); return r.at.every(a => a === r.at0); });
+  'if (started || (d === today && departed(ocook, oat))) {', 'if (started) {')); return r.at.every(a => a === r.at0); });
 control('re-plant the clamp to now: the trip\'s departure becomes the publish minute', () => { const r = recedeCase(replant('engine',
   'if (T === today && !same.length) at = Math.max(at, ceil5(N));', 'if (T === today) at = Math.max(at, ceil5(N));')); return r.trip.every(t => t === r.trip[0]); });
 control('re-plant a trip that never ends: at 15:00 Hoy still sends him to Safeway for the cook he did', () => { const r = recedeCase(replant('engine',
@@ -1195,7 +1195,7 @@ const syncCase = async (syncSrc) => {
 };
 const redIf = (name, stayedGreen) => { if (!stayedGreen) { pass++; console.log('  red  (control) ' + name); } else { fail++; console.log('  FAIL (control stayed green) ' + name); } };
 console.log('\n35. v3 (LA-OLLA-V2-SPEC.md §6.2): one weekly walk, perishability, cook days, the freezer floor');
-const MON2 = '2026-10-05', WED2 = '2026-10-07', THU2 = '2026-10-08', FRI2 = '2026-10-09', SAT2 = '2026-10-10', SUN2 = '2026-10-11', SAT1 = '2026-10-03';
+const MON2 = '2026-10-05', TUE2 = '2026-10-06', WED2 = '2026-10-07', THU2 = '2026-10-08', FRI2 = '2026-10-09', SAT2 = '2026-10-10', SUN2 = '2026-10-11', SAT1 = '2026-10-03';
 const v3 = (O2, seed2, patch) => { const s = mkWith(seed2 || seed); s.settings.store = Object.assign({}, s.settings.store, { trip: { dow: 3, at: '13:00' } }); s.settings.cookDays = [3, 4]; s.settings.freezer = { target: 4 }; if (patch) patch(s); return s; };
 const fzLine = sh => { for (const t of sh.trips) { const it = t.items.find(x => x.id === 'cena-congelada'); if (it) return { trip: t, it }; } return null; };
 const ingOK = (O2, s, d) => { const c = s.plan.days[d] && s.plan.days[d].cook; if (!c) return true; const r = O2.recipeById(s, c.recipe), gap = O2.diffDays(O2.tripDayFor(s.settings, d), d);
@@ -1205,7 +1205,7 @@ const oneTrip = O2 => { const s = v3(null, null); s.plan = O2.buildWeek(s, MON2,
   const { s, sh } = oneTrip(O);
   const cooks = Object.keys(s.plan.days).filter(d => s.plan.days[d].cook);
   ok('the planner cooks only on his days (Wed, Thu) — Fri/Sat keep their windows but get no cook', hash(cooks) === hash([WED2, THU2]), hash(cooks));
-  control('re-plant: every day with a window cooks again (v2 capable)', () => { const B = replant('engine', "const capable = d => windowsFor(S, d).length > 0 && (cookDay(S, d) || !!(fr[d] && fr[d].cook && (fr[d].cook.hand || fr[d].cookKeep))); ", "const capable = d => windowsFor(S, d).length > 0; "); const x = oneTrip(B.O).s; return hash(Object.keys(x.plan.days).filter(d => x.plan.days[d].cook)) === hash([WED2, THU2]); });
+  control('re-plant: every day with a window cooks again (v2 capable)', () => { const B = replant('engine', "const capable = d => !isAway(state, d) && windowsFor(S, d).length > 0 && (cookDay(S, d) || !!(fr[d] && fr[d].cook && (fr[d].cook.hand || fr[d].cookKeep))); ", "const capable = d => windowsFor(S, d).length > 0; "); const x = oneTrip(B.O).s; return hash(Object.keys(x.plan.days).filter(d => x.plan.days[d].cook)) === hash([WED2, THU2]); });
   ok('ONE trip for the week, on Wednesday', sh.trips.length === 1 && sh.trips[0].date === WED2, hash(sh.trips.map(t => t.date + ' ' + t.at)));
   ok('…leaving at 13:00 (the walk at the cook window\'s start)', sh.trips[0] && sh.trips[0].at === '13:00', sh.trips[0] && sh.trips[0].at);
   // the fixture where the weekly snap and v2 DISAGREE: a Thursday-only cook at 16:00 fits a same-day trip, so v2 shops Thursday
@@ -1215,7 +1215,7 @@ const oneTrip = O2 => { const s = v3(null, null); s.plan = O2.buildWeek(s, MON2,
   // …and where the trip-day lead matters: a Wednesday dish with no same-day ingredient of its own (the deli dishes are ruled out)
   const noDeli = B => { const x = v3(null, null, y => { ['pollo-rostizado-bowl', 'wrap-pollo-hummus', 'chaufa-express'].forEach(id => { y.likes[id] = { v: 'never', at: 1 }; }); y.settings.cookDays = [3]; }); x.plan = B.O.buildWeek(x, MON2, hm('09:00')); return { trips: B.O.shopping(x, MON2, hm('09:00')).trips.map(t => t.date + ' ' + t.at), cook: x.plan.days[WED2].cook }; };
   ok('a Wednesday cook with nothing bought yet waits for the walk: one trip, Wednesday 13:00, cook after it', (() => { const r = noDeli(BASE); return hash(r.trips) === hash([WED2 + ' 13:00']) && hm(r.cook.at) > hm('13:00'); })(), hash(noDeli(BASE)));
-  control('re-plant: the trip day assumes the groceries are home → Wednesday\'s cook shops on Tuesday', () => { const B = replant('engine', " || tripDayFor(S, date) === date;   // v3:", ";   // v3:"); return hash(noDeli(B).trips) === hash([WED2 + ' 13:00']); });
+  control('re-plant: the trip day assumes the groceries are home → Wednesday\'s cook shops on Tuesday', () => { const B = replant('engine', " || tripDayFor(S, date) === date || (date > today && justBack(state, date, today));   // v3:", ";   // v3:"); return hash(noDeli(B).trips) === hash([WED2 + ' 13:00']); });
   ok('the trip day spends itself on the dish only it allows (deli chicken Wed), so Thursday is not the same dish', s.plan.days[WED2].cook.recipe !== s.plan.days[THU2].cook.recipe && !O.ingredient('pollo-rostizado').buyWithin, hash([s.plan.days[WED2].cook.recipe, s.plan.days[THU2].cook.recipe]));
   control('re-plant: no trip-only preference → the same dish twice', () => { const B = replant('engine', "(tripOnly(a) ? 0 : 1) - (tripOnly(b) ? 0 : 1) || recency(a, b)", "recency(a, b)"); const x = oneTrip(B.O).s; return x.plan.days[WED2].cook.recipe !== x.plan.days[THU2].cook.recipe; });
   ok('Wednesday\'s and Thursday\'s cooks both shop on that one trip', [WED2, THU2].every(d => { const r = O.recipeById(s, s.plan.days[d].cook.recipe); return sh.trips[0].items.some(it => it.for.indexOf(r.name) >= 0); }));
@@ -1379,6 +1379,46 @@ console.log('\n37. Claude Duet (olla-duet.json): each change once, at the hour i
   const junk = wk(BASE), was = hash(junk.plan); O.replayDuet(junk, { ops: [null, { id: 'x' }, { id: 'y', row: { date: 'nope', slot: 'dinner', to: 'hand:out' }, was: 'rule' }, { id: 'z', row: { date: FRI2, slot: 'lunch', to: 'hand:cook' }, was: 'rule', day: MON2, now: 540 }] }, MON2, 540);
   ok('nonsense changes nothing', hash(junk.plan) === was);
   const mig = H.appMigrate(JSON.parse(JSON.stringify(Object.assign(wk(BASE), { duetSeen: { d0: 5 } })))); ok('what it has seen survives a reload', mig.duetSeen.d0 === 5);
+}
+console.log('\n38. Days away: nothing is cooked, bought or eaten here; what his hand set waits underneath');
+{
+  const wk = (B, patch) => { const s = v3(B.O, B.seed, patch); s.plan = B.O.buildWeek(s, MON2, hm('09:00')); return s; }, N9 = hm('09:00');
+  const go = (B, s, from, to, v, at) => { const r = B.O.setAway(s, from, to, v !== false, MON2, at || AT(MON2, '09:00')); s.plan = B.O.buildWeek(s, MON2, N9); return r; };
+  const cooks = s => Object.keys(s.plan.days).filter(d => s.plan.days[d].cook), trips = (B, s) => B.O.shopping(s, MON2, N9).trips.filter(t => t.items.length).map(t => t.date), plus = (d, n) => O.addDays(d, n);
+  const quiet = B => { const s = wk(B); go(B, s, MON2, plus(MON2, 12)); return { c: cooks(s), t: trips(B, s), rows: Object.keys(s.plan.days).every(d => ['bf', 'lunch', 'dinner'].every(k => s.plan.days[d][k].kind === 'out' || (d === MON2 && k === 'bf'))) }; };   // today's breakfast was before he said so: it stays
+  const base = wk(BASE), q = quiet(BASE); ok('fixture: at home there are cooks and a trip', cooks(base).length > 0 && trips(BASE, base).length > 0);
+  ok('a week away: no cook, no trip, every meal out', !q.c.length && !q.t.length && q.rows, hash(q));
+  const mid = B => { const s = wk(B); go(B, s, WED2, THU2); return cooks(s).indexOf(THU2) < 0; }; ok('away on both cooking days: nobody cooks there for the weekend', mid(BASE) && cooks(base).indexOf(THU2) >= 0);
+  control('re-plant: the planner cooks while he is away', () => mid(replant('engine', 'const capable = d => !isAway(state, d) && ', 'const capable = d => ')));
+  control('re-plant: the staples are bought while he is away', () => !quiet(replant('engine', 'if (firstHere) (S.weekly || [])', '(S.weekly || [])')).t.length);
+  control('re-plant: the freezer is topped up while he is away', () => !quiet(replant('engine', 'if (target > 0 && firstHere) {', 'if (target > 0) {')).t.length);
+  /* asked on a FRIDAY the page ends on Thursday, a cooking day, and that cook is for the week after: his real case, 25-dic-2026 */
+  const NX = plus(THU2, 7), fri = (B, how) => { const s = v3(B.O, B.seed); s.plan = B.O.buildWeek(s, FRI2, N9); how(s); s.plan = B.O.buildWeek(s, FRI2, N9); const c = s.plan.days[NX].cook; return { n: c ? c.servings : 0, t: B.O.shopping(s, FRI2, N9).trips.filter(t => t.items.length).length }; };
+  const allOut = fri(BASE, s => { for (let i = 0; i < 7; i++) ['lunch', 'dinner'].forEach(k => O.setKind(s, plus(FRI2, i), k, 'out', FRI2, N9)); }), gone = fri(BASE, s => O.setAway(s, FRI2, plus(FRI2, 20), true, FRI2, 5));
+  ok('why it exists: every meal «fuera» still shops and cooks for the week after; a trip does not', allOut.n > 0 && allOut.t > 0 && !gone.n && !gone.t, hash([allOut, gone]));
+  const eve = (B, on) => { const s = wk(B); if (on) go(B, s, FRI2, plus(FRI2, 14)); return s.plan.days[THU2].cook ? s.plan.days[THU2].cook.servings : 0; }, w0 = (B, on) => { const s = wk(B); if (on) go(B, s, FRI2, plus(FRI2, 14)); return cooks(s).reduce((n, d) => n + s.plan.days[d].cook.servings, 0); };
+  ok('before a trip he cooks only for the days he is still here', w0(BASE, true) < w0(BASE, false) && eve(BASE, true) <= 2, hash([w0(BASE, true), w0(BASE, false), eve(BASE, true)]));
+  const far = B => fri(B, s => B.O.setAway(s, plus(NX, 1), plus(NX, 20), true, FRI2, 5)).n, near = fri(BASE, () => {}).n;
+  ok('…also when the trip starts past the seven days on the page', far(BASE) < near, hash([far(BASE), near]));
+  control('re-plant: he cooks for days past the page that he is away', () => far(replant('engine', 'else if (!onlyHorizon && !isAway(state, d)) MEALS', 'else if (!onlyHorizon) MEALS')) < near);
+  const back = B => { const s = wk(B); go(B, s, MON2, WED2); return { c: cooks(s), t: trips(B, s) }; }, bk = back(BASE);
+  ok('home on Thursday: Thursday\'s cook shops on Thursday, not on a day he was away', bk.t.length > 0 && bk.t.every(t => t >= THU2), hash(bk));
+  control('re-plant: he shops on a day he is away', () => back(replant('engine', 'const trim = (lo, hi) => {', 'const trim = (lo, hi) => { return [lo, hi];')).t.every(t => t >= THU2) && back(replant('engine', 'tripOK = T => here(T) && (', 'tripOK = T => (')).t.every(t => t >= THU2));
+  const round = B => { const s = wk(B); B.O.setKind(s, FRI2, 'dinner', 'out', MON2, N9); B.O.setCookRecipe(s, WED2, 'chaufa-express', MON2, N9); const was = hash(s.plan); go(B, s, TUE2, SUN2); const mid = hash(s.plan); s.plan = B.O.buildWeek(s, MON2, N9); go(B, s, TUE2, SUN2, false, AT(MON2, '09:30')); return { same: hash(s.plan) === was, changed: mid !== was, tag: B.O.rowTag(s, WED2, 'dinner') }; }, rd = round(BASE);
+  ok('the trip is called off: his own choices come back as they were', rd.same && rd.changed && rd.tag === 'hand:cook:chaufa-express', hash(rd));
+  control('re-plant: the travel day forgets the meal under it', () => round(replant('engine', 'if (r && r.hand) f.rows[sl].was = clone(r); return; }', 'return; }')).same);
+  control('re-plant: the travel day forgets the cook under it', () => round(replant('engine', 'if (away && !f.cookWas && o.cookWas)', 'if (false)')).same);
+  const s = wk(BASE); go(BASE, s, TUE2, SUN2);
+  ok('a travel day refuses a meal change, and says why', /de viaje/.test(O.setKind(s, WED2, 'dinner', 'home', MON2, N9).why) && /de viaje/.test(O.setCookRecipe(s, WED2, 'chaufa-express', MON2, N9).why));
+  ok('dates that make no sense are refused', !O.setAway(s, SUN2, TUE2, true, MON2, 5).ok && !O.setAway(s, SAT1, TUE2, true, MON2, 5).ok && !O.setAway(s, MON2, plus(MON2, 200), true, MON2, 5).ok && !O.setAway(s, 'soon', TUE2, true, MON2, 5).ok);
+  const A = { away: { [TUE2]: { v: true, at: 1 } } }, B2 = { away: { [TUE2]: { v: false, at: 2 }, nope: { v: true, at: 3 } } }, m1 = O.mergeReality(JSON.parse(hash(A)), {}), x = JSON.parse(hash(A)), y = JSON.parse(hash(B2)); O.mergeReality(x, B2); O.mergeReality(y, A);
+  ok('two devices: the later word wins, whichever arrives first', m1 === 0 && x.away[TUE2].v === false && y.away[TUE2].v === false && !x.away.nope);
+  const ops = { v: 1, ops: [{ id: 'r1', at: 1, day: MON2, now: N9, row: { date: FRI2, slot: 'dinner', to: 'hand:out' }, was: 'rule' }, { id: 'r2', at: 2, day: MON2, now: N9, real: { away: { [THU2]: { v: true, at: 2 }, [FRI2]: { v: true, at: 2 } } } }] };
+  const two = B => { const a = wk(B), b = wk(B); B.O.replayDuet(a, { v: 1, ops: [ops.ops[0]] }, MON2, N9); a.plan = B.O.buildWeek(a, MON2, N9); [a, b].forEach(z => { B.O.replayDuet(z, ops, MON2, N9); z.plan = B.O.buildWeek(z, MON2, N9); }); return hash(a.plan) === hash(b.plan) && !!b.plan.days[FRI2].dinner.was; };
+  ok('a copy that hears of the meal and the trip together agrees with one that heard them apart', two(BASE));
+  control('re-plant: the meal asked for before the trip is dropped', () => two(replant('engine', 'const away = state.away; delete state.away; ', 'const away = state.away; ')));
+  ok('the city\'s projection carries the days, with no cook and no shop', (() => { const p = O.project(s, MON2, N9, 1); return p.days[WED2].dinner.kind === 'out' && !p.days[WED2].cook && !p.days[WED2].shop && Object.keys(p.days).length === 7; })());
+  ok('it survives a reload', H.appMigrate(JSON.parse(hash(s))).away[WED2].v === true);
 }
 const duetCase = async (syncSrc) => {
   const local = syncState(), remote = JSON.parse(JSON.stringify(local)); local.lastModified = 100; remote.lastModified = 100;
