@@ -1907,7 +1907,7 @@ const OLLA = (function () {
     // (Counting it made every ride-along — the fridge meals and the weekly staples — leave the list the moment he ticked it.)
     const wk = weekStart(today), boughtThisWeek = id => Object.keys(checked).some(k => { const i = k.lastIndexOf('@'), T = k.slice(i + 1); return k.slice(0, i) === id && T < today && weekStart(T) === wk && checked[k] && checked[k].v; });
     const ride = {};
-    H.forEach(d => { const day = planDay(state, d); if (!day) return; slotsFor(state, d).forEach(sl => { const r = day[sl]; if (!r || r.kind !== 'home' || !r.recipe) return; const rec = recipeById(state, r.recipe); if (!rec) return;
+    H.forEach(d => { const day = planDay(state, d); if (!day || !here(d)) return; slotsFor(state, d).forEach(sl => { const r = day[sl]; if (!r || r.kind !== 'home' || !r.recipe) return; const rec = recipeById(state, r.recipe); if (!rec) return;
       scaleIngredients(state, rec, 1).forEach(it => { if (!it.id || it.opt || pantry[it.id]) return; const x = ride[it.id] || (ride[it.id] = { id: it.id, parts: {}, need: d, for: [] }); x.parts[it.u] = (x.parts[it.u] || 0) + it.q; if (x.for.indexOf(rec.name) < 0) x.for.push(rec.name); }); }); });
     if (firstHere) (S.weekly || []).forEach(id => { if (!ride[id]) ride[id] = { id, parts: {}, need: today, for: [] }; if (ride[id].for.indexOf('cada semana') < 0) ride[id].for.push('cada semana'); });
     const rideIds = Object.keys(ride).filter(id => !pantry[id] && !boughtThisWeek(id)).sort();
